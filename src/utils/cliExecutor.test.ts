@@ -108,8 +108,40 @@ describe('cliExecutor', () => {
       expect(mockExecFile).toHaveBeenCalledWith(
         '/test/project/bin/EventKitCLI',
         ['--action', 'read', '--id', '123'],
+        { maxBuffer: 16 * 1024 * 1024 },
         expect.any(Function),
       );
+    });
+
+    it('accepts reminder JSON larger than the default stdout buffer', async () => {
+      const reminders = [{ id: 'large', notes: 'x'.repeat(2 * 1024 * 1024) }];
+      const stdout = JSON.stringify({
+        status: 'success',
+        result: { reminders },
+      });
+      mockExecFile.mockImplementation(((
+        _cliPath: string,
+        _args: readonly string[] | null | undefined,
+        optionsOrCallback?: ExecFileOptions | null | ExecFileCallback,
+        callback?: ExecFileCallback,
+      ) => {
+        const options = optionsOrCallback as ExecFileOptions;
+        const cb = invokeCallback(optionsOrCallback, callback);
+        if (Buffer.byteLength(stdout) > (options?.maxBuffer ?? 1024 * 1024)) {
+          cb?.(
+            new Error('stdout maxBuffer length exceeded') as ExecFileException,
+            stdout.slice(0, 1024 * 1024),
+            '',
+          );
+        } else {
+          cb?.(null, stdout, '');
+        }
+        return {} as ChildProcess;
+      }) as unknown as typeof execFile);
+
+      await expect(executeCli(['--action', 'read'])).resolves.toEqual({
+        reminders,
+      });
     });
 
     it('throws CLI error message from parsed stdout', async () => {
@@ -227,6 +259,7 @@ describe('cliExecutor', () => {
       expect(mockExecFile).toHaveBeenCalledWith(
         '/custom/project/path/bin/EventKitCLI',
         ['--action', 'read'],
+        { maxBuffer: 16 * 1024 * 1024 },
         expect.any(Function),
       );
     });

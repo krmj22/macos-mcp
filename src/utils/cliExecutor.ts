@@ -25,19 +25,25 @@ const execFilePromise = (
   args: string[],
 ): Promise<{ stdout: string; stderr: string }> =>
   new Promise((resolve, reject) => {
-    execFile(cliPath, args, (error, stdout, stderr) => {
-      if (error) {
-        const execError = error as ExecFileException & {
-          stdout?: string | Buffer;
-          stderr?: string | Buffer;
-        };
-        execError.stdout = stdout;
-        execError.stderr = stderr;
-        reject(execError);
-        return;
-      }
-      resolve({ stdout, stderr });
-    });
+    // Large reminder stores can exceed Node's default 1 MiB stdout buffer.
+    execFile(
+      cliPath,
+      args,
+      { maxBuffer: 16 * 1024 * 1024 },
+      (error, stdout, stderr) => {
+        if (error) {
+          const execError = error as ExecFileException & {
+            stdout?: string | Buffer;
+            stderr?: string | Buffer;
+          };
+          execError.stdout = stdout;
+          execError.stderr = stderr;
+          reject(execError);
+          return;
+        }
+        resolve({ stdout, stderr });
+      },
+    );
   });
 
 interface CliSuccessResponse<T> {
