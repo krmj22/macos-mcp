@@ -233,6 +233,41 @@ describe('executeJxa', () => {
     );
   });
 
+  it('includes osascript stderr in the error message', async () => {
+    mockExecFile.mockImplementation((...args: unknown[]) => {
+      const cb = args[3] as ExecFileCallback;
+      cb?.(
+        new Error(
+          'Command failed: osascript -l JavaScript -e ...',
+        ) as ExecFileException,
+        '',
+        "execution error: Error: TypeError: null is not an object (evaluating 'n.creationDate().toISOString') (-2700)\n",
+      );
+      return { on: jest.fn() } as unknown as ReturnType<typeof execFile>;
+    });
+
+    await expect(executeJxa('script', 10000, 'Notes')).rejects.toThrow(
+      /JXA execution failed for Notes: execution error: Error: TypeError: null is not an object/,
+    );
+  });
+
+  it('reports a timeout when osascript is killed', async () => {
+    mockExecFile.mockImplementation((...args: unknown[]) => {
+      const cb = args[3] as ExecFileCallback;
+      const err = new Error(
+        'Command failed: osascript ...',
+      ) as ExecFileException;
+      err.killed = true;
+      err.signal = 'SIGTERM';
+      cb?.(err, '', '');
+      return { on: jest.fn() } as unknown as ReturnType<typeof execFile>;
+    });
+
+    await expect(executeJxa('script', 30000, 'Notes')).rejects.toThrow(
+      'JXA execution failed for Notes: timed out after 30000ms',
+    );
+  });
+
   it('rejects with permission JxaError when stderr indicates permission error', async () => {
     mockExecFile.mockImplementation((...args: unknown[]) => {
       const cb = args[3] as ExecFileCallback;

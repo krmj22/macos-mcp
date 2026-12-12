@@ -363,6 +363,48 @@ describe('Notes Handlers', () => {
       expect(getTextContent(result)).toContain('Hello');
     });
 
+    it('renders null dates and folder as "unknown"', async () => {
+      mockExecuteJxaWithRetry.mockResolvedValue({
+        id: 'n1',
+        name: 'Syncing Note',
+        body: 'Hello',
+        folder: null,
+        creationDate: null,
+        modificationDate: null,
+      });
+
+      const result = await handleReadNotes({ action: 'read', id: 'n1' });
+      expect(result.isError).toBe(false);
+      const text = getTextContent(result);
+      expect(text).toContain('- Folder: unknown');
+      expect(text).toContain('- Created: unknown');
+      expect(text).toContain('- Modified: unknown');
+      expect(text).not.toContain('null');
+    });
+
+    it('read scripts are null-safe and fetch note properties in bulk', async () => {
+      mockExecuteJxaWithRetry.mockResolvedValue([]);
+
+      await handleReadNotes({ action: 'read', limit: 10, offset: 0 });
+      await handleReadNotes({ action: 'read', folder: 'Work', limit: 10 });
+      await handleReadNotes({ action: 'read', search: 'term' });
+      await handleReadNotes({ action: 'read', id: 'n1' });
+
+      const scripts = mockExecuteJxaWithRetry.mock.calls.map(
+        (call: unknown[]) => call[0] as string,
+      );
+      expect(scripts).toHaveLength(4);
+      for (const script of scripts) {
+        expect(script).not.toContain('.creationDate().toISOString()');
+        expect(script).not.toContain('.modificationDate().toISOString()');
+        expect(script).toContain('const iso = ');
+      }
+      // list + folder reads use one Apple Event per property, not per note
+      expect(scripts[0]).toContain('f.notes.id()');
+      expect(scripts[0]).toContain('readFolder(f)');
+      expect(scripts[1]).toContain('readFolder(folders[0])');
+    });
+
     it('returns "not found" when note missing', async () => {
       mockExecuteJxaWithRetry.mockResolvedValue(null);
 
@@ -593,6 +635,19 @@ describe('Notes Handlers', () => {
       expect(getTextContent(result)).toContain('Note Folders');
       expect(getTextContent(result)).toContain('Notes');
       expect(getTextContent(result)).toContain('Work');
+    });
+
+    it('shows "unknown" when a folder note count could not be read', async () => {
+      mockExecuteJxaWithRetry.mockResolvedValue([
+        { name: 'Notes', noteCount: 5 },
+        { name: 'Shared', noteCount: null },
+      ]);
+
+      const result = await handleReadNotesFolders({ action: 'read' });
+      expect(result.isError).toBe(false);
+      expect(getTextContent(result)).toContain(
+        '- **Shared**\n  - Notes: unknown',
+      );
     });
   });
 

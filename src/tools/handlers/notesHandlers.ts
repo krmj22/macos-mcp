@@ -149,16 +149,42 @@ interface NoteItem {
   id: string;
   name: string;
   body: string;
-  folder: string;
-  creationDate: string;
-  modificationDate: string;
+  folder: string | null;
+  creationDate: string | null;
+  modificationDate: string | null;
 }
 
 // --- JXA Script Templates ---
 
+// Null-safe accessors injected into Notes read scripts. Notes can return null
+// for a note's dates (e.g. while iCloud re-syncs after an OS update); without
+// these guards one such note throws and aborts the whole read.
+const NULL_SAFE_HELPERS = `
+  const safe = (fn, dflt) => { try { const v = fn(); return v == null ? dflt : v; } catch (e) { return dflt; } };
+  const iso = (fn) => { try { const d = fn(); return d ? d.toISOString() : null; } catch (e) { return null; } };
+  const isoD = (d) => { try { return d ? d.toISOString() : null; } catch (e) { return null; } };
+  // Bulk property fetch: one Apple Event per property per folder instead of ~4 per note.
+  // Falls back to null-safe per-note reads if a bulk fetch throws.
+  const readFolder = (f) => {
+    try {
+      const ids = f.notes.id(), names = f.notes.name(), cds = f.notes.creationDate(), mds = f.notes.modificationDate();
+      return ids.map((id, i) => ({ id: id, name: names[i] == null ? "" : names[i], cd: isoD(cds[i]), md: isoD(mds[i]) }));
+    } catch (e) {
+      const out = [];
+      const notes = safe(() => f.notes(), []);
+      for (let i = 0; i < notes.length; i++) {
+        const n = notes[i];
+        out.push({ id: safe(() => n.id(), null), name: safe(() => n.name(), ""), cd: iso(() => n.creationDate()), md: iso(() => n.modificationDate()) });
+      }
+      return out;
+    }
+  };
+`;
+
 const LIST_NOTES_SCRIPT = `
 (() => {
   const Notes = Application("Notes");
+  ${NULL_SAFE_HELPERS}
   const folders = Notes.folders();
   const result = [];
   const offset = {{offset}};
@@ -166,19 +192,14 @@ const LIST_NOTES_SCRIPT = `
   let skipped = 0;
   for (let fi = 0; fi < folders.length && result.length < limit; fi++) {
     const f = folders[fi];
-    if (f.name() === "Recently Deleted") continue;
-    const notes = f.notes();
-    for (let ni = 0; ni < notes.length && result.length < limit; ni++) {
+    const fname = safe(() => f.name(), null);
+    if (fname === "Recently Deleted") continue;
+    const rows = readFolder(f);
+    for (let ni = 0; ni < rows.length && result.length < limit; ni++) {
+      const r = rows[ni];
+      if (!r.id) continue;
       if (skipped < offset) { skipped++; continue; }
-      const n = notes[ni];
-      result.push({
-        id: n.id(),
-        name: n.name(),
-        body: "",
-        folder: f.name(),
-        creationDate: n.creationDate().toISOString(),
-        modificationDate: n.modificationDate().toISOString()
-      });
+      result.push({ id: r.id, name: r.name, body: "", folder: fname, creationDate: r.cd, modificationDate: r.md });
     }
   }
   return JSON.stringify(result);
@@ -188,6 +209,7 @@ const LIST_NOTES_SCRIPT = `
 const SEARCH_NOTES_SCRIPT = `
 (() => {
   const Notes = Application("Notes");
+  ${NULL_SAFE_HELPERS}
   const term = "{{search}}";
   // whose() for title matches (indexed, fast), then plaintext() only on matches
   const titleMatches = Notes.notes.whose({name: {_contains: term}})();
@@ -197,15 +219,18 @@ const SEARCH_NOTES_SCRIPT = `
   let skipped = 0;
   for (let i = 0; i < titleMatches.length && result.length < limit; i++) {
     const n = titleMatches[i];
-    if (n.container().name() === "Recently Deleted") continue;
+    const folder = safe(() => n.container().name(), null);
+    if (folder === "Recently Deleted") continue;
+    const id = safe(() => n.id(), null);
+    if (!id) continue;
     if (skipped < offset) { skipped++; continue; }
     result.push({
-      id: n.id(),
-      name: n.name(),
-      body: n.plaintext().substring(0, 500),
-      folder: n.container().name(),
-      creationDate: n.creationDate().toISOString(),
-      modificationDate: n.modificationDate().toISOString()
+      id: id,
+      name: safe(() => n.name(), ""),
+      body: String(safe(() => n.plaintext(), "")).substring(0, 500),
+      folder: folder,
+      creationDate: iso(() => n.creationDate()),
+      modificationDate: iso(() => n.modificationDate())
     });
   }
   return JSON.stringify(result);
@@ -215,16 +240,17 @@ const SEARCH_NOTES_SCRIPT = `
 const GET_NOTE_SCRIPT = `
 (() => {
   const Notes = Application("Notes");
+  ${NULL_SAFE_HELPERS}
   const notes = Notes.notes.whose({id: "{{id}}"})();
   if (notes.length === 0) return JSON.stringify(null);
   const n = notes[0];
   return JSON.stringify({
     id: n.id(),
-    name: n.name(),
-    body: n.plaintext(),
-    folder: n.container().name(),
-    creationDate: n.creationDate().toISOString(),
-    modificationDate: n.modificationDate().toISOString()
+    name: safe(() => n.name(), ""),
+    body: safe(() => n.plaintext(), ""),
+    folder: safe(() => n.container().name(), null),
+    creationDate: iso(() => n.creationDate()),
+    modificationDate: iso(() => n.modificationDate())
   });
 })()
 `;
@@ -284,24 +310,13 @@ const DELETE_NOTE_SCRIPT = `
 const LIST_NOTES_BY_FOLDER_SCRIPT = `
 (() => {
   const Notes = Application("Notes");
+  ${NULL_SAFE_HELPERS}
   const folders = Notes.folders.whose({name: "{{folder}}"})();
   if (folders.length === 0) return JSON.stringify([]);
-  const notes = folders[0].notes();
-  const result = [];
+  const rows = readFolder(folders[0]).filter((r) => r.id);
   const offset = {{offset}};
   const limit = {{limit}};
-  const end = Math.min(notes.length, offset + limit);
-  for (let i = offset; i < end; i++) {
-    const n = notes[i];
-    result.push({
-      id: n.id(),
-      name: n.name(),
-      body: "",
-      folder: "{{folder}}",
-      creationDate: n.creationDate().toISOString(),
-      modificationDate: n.modificationDate().toISOString()
-    });
-  }
+  const result = rows.slice(offset, offset + limit).map((r) => ({ id: r.id, name: r.name, body: "", folder: "{{folder}}", creationDate: r.cd, modificationDate: r.md }));
   return JSON.stringify(result);
 })()
 `;
@@ -309,13 +324,14 @@ const LIST_NOTES_BY_FOLDER_SCRIPT = `
 const LIST_FOLDERS_SCRIPT = `
 (() => {
   const Notes = Application("Notes");
+  ${NULL_SAFE_HELPERS}
   const folders = Notes.folders();
   const result = [];
   for (let i = 0; i < folders.length; i++) {
     const f = folders[i];
     result.push({
-      name: f.name(),
-      noteCount: f.notes().length
+      name: safe(() => f.name(), "(unnamed)"),
+      noteCount: safe(() => f.notes().length, null)
     });
   }
   return JSON.stringify(result);
@@ -333,7 +349,7 @@ const CREATE_FOLDER_SCRIPT = `
 
 interface FolderItem {
   name: string;
-  noteCount: number;
+  noteCount: number | null;
 }
 
 // --- Formatting ---
@@ -341,12 +357,12 @@ interface FolderItem {
 function formatNoteMarkdown(note: NoteItem): string[] {
   const lines = [`- **${note.name}**`];
   lines.push(`  - ID: ${note.id}`);
-  lines.push(`  - Folder: ${note.folder}`);
+  lines.push(`  - Folder: ${note.folder ?? 'unknown'}`);
   if (note.body) {
     const preview = note.body.substring(0, 200).replace(/\n/g, ' ');
     lines.push(`  - Preview: ${preview}${note.body.length > 200 ? '...' : ''}`);
   }
-  lines.push(`  - Modified: ${note.modificationDate}`);
+  lines.push(`  - Modified: ${note.modificationDate ?? 'unknown'}`);
   return lines;
 }
 
@@ -370,9 +386,9 @@ export async function handleReadNotes(
         `### Note: ${note.name}`,
         '',
         `- ID: ${note.id}`,
-        `- Folder: ${note.folder}`,
-        `- Created: ${note.creationDate}`,
-        `- Modified: ${note.modificationDate}`,
+        `- Folder: ${note.folder ?? 'unknown'}`,
+        `- Created: ${note.creationDate ?? 'unknown'}`,
+        `- Modified: ${note.modificationDate ?? 'unknown'}`,
         '',
         '**Content:**',
         note.body,
@@ -514,7 +530,10 @@ export async function handleDeleteNote(
 // --- Folder Handlers ---
 
 function formatFolderMarkdown(folder: FolderItem): string[] {
-  return [`- **${folder.name}**`, `  - Notes: ${folder.noteCount}`];
+  return [
+    `- **${folder.name}**`,
+    `  - Notes: ${folder.noteCount ?? 'unknown'}`,
+  ];
 }
 
 export async function handleReadNotesFolders(
