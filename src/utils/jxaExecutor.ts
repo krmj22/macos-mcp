@@ -225,9 +225,14 @@ export function executeJxa<T>(
             reject(permError);
             return;
           }
+          // Surface timeouts and osascript's stderr instead of a bare "Command failed: <script>".
+          // "timed out" also matches TRANSIENT_PATTERNS, so timeouts are retried.
+          const detail = error.killed
+            ? `timed out after ${timeoutMs}ms`
+            : stderr?.trim() || error.message;
           reject(
             new JxaError(
-              `JXA execution failed for ${app}: ${error.message}`,
+              `JXA execution failed for ${app}: ${detail}`,
               app,
               false,
               stderr,
