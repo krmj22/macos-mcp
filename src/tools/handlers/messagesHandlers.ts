@@ -1,6 +1,6 @@
 /**
  * handlers/messagesHandlers.ts
- * Read chats via SQLite, send iMessages via JXA
+ * Read chats via SQLite, send iMessages via AppleScript
  */
 
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
@@ -11,12 +11,7 @@ import {
   type ResolvedContact,
 } from '../../utils/contactResolver.js';
 import { handleAsyncOperation } from '../../utils/errorHandling.js';
-import {
-  buildScript,
-  executeAppleScript,
-  executeJxa,
-  sanitizeForJxa,
-} from '../../utils/jxaExecutor.js';
+import { executeAppleScript } from '../../utils/jxaExecutor.js';
 import {
   type DateRange,
   listChats,
@@ -139,17 +134,20 @@ interface MessageItem {
   isFromMe: boolean;
 }
 
-// --- JXA Script Templates ---
+// --- AppleScript Templates ---
+// JXA cannot reach Messages on macOS 27 ("Application isn't running"), so sends use
+// AppleScript. Values arrive as `argv`, so message text needs no escaping.
 
-const SEND_TO_CHAT_SCRIPT = `
-(() => {
-  const Messages = Application("Messages");
-  const chats = Messages.chats.whose({id: "{{chatId}}"})();
-  if (chats.length === 0) throw new Error("Chat not found");
-  Messages.send("{{text}}", {to: chats[0]});
-  return JSON.stringify({sent: true, chatId: "{{chatId}}"});
-})()
-`;
+const SEND_TO_CHAT_SCRIPT = `on run argv
+  tell application "Messages" to send (item 2 of argv) to chat id (item 1 of argv)
+end run`;
+
+const SEND_TO_PARTICIPANT_SCRIPT = `on run argv
+  tell application "Messages"
+    set targetService to 1st account whose service type = iMessage
+    send (item 2 of argv) to participant (item 1 of argv) of targetService
+  end tell
+end run`;
 
 interface SearchMessageResult {
   chatId: string;
@@ -550,23 +548,20 @@ export async function handleCreateMessage(
     const validated = extractAndValidateArgs(args, CreateMessageSchema);
 
     if (validated.chatId) {
-      const script = buildScript(SEND_TO_CHAT_SCRIPT, {
-        chatId: validated.chatId,
-        text: validated.text,
-      });
-      await executeJxa(script, 15000, 'Messages');
+      await executeAppleScript(SEND_TO_CHAT_SCRIPT, 15000, 'Messages', [
+        validated.chatId,
+        validated.text,
+      ]);
       return `Successfully sent message to chat "${validated.chatId}".`;
     }
 
     // validated.to is guaranteed by CreateMessageSchema.refine() (to || chatId required)
     // TypeScript can't narrow from .refine(), but chatId was checked above so to must exist
     const recipient = validated.to as string;
-    const appleScript = `tell application "Messages"
-    set targetService to 1st account whose service type = iMessage
-    set targetBuddy to participant "${sanitizeForJxa(recipient)}" of targetService
-    send "${sanitizeForJxa(validated.text)}" to targetBuddy
-end tell`;
-    await executeAppleScript(appleScript, 15000, 'Messages');
+    await executeAppleScript(SEND_TO_PARTICIPANT_SCRIPT, 15000, 'Messages', [
+      recipient,
+      validated.text,
+    ]);
     return `Successfully sent message to ${recipient}.`;
   }, 'send message');
 }

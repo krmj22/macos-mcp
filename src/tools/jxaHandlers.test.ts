@@ -1839,8 +1839,10 @@ describe('Messages Handlers', () => {
       handleCreateMessage = mod.handleCreateMessage;
     });
 
-    it('sends message to chat via JXA', async () => {
-      mockExecuteJxa.mockResolvedValue({ sent: true });
+    it('sends message to chat via AppleScript with chat id and text as argv', async () => {
+      const mockExecuteAppleScript = jest.requireMock('../utils/jxaExecutor.js')
+        .executeAppleScript as jest.Mock;
+      mockExecuteAppleScript.mockResolvedValue('');
 
       const result = await handleCreateMessage({
         action: 'create',
@@ -1849,7 +1851,11 @@ describe('Messages Handlers', () => {
       });
       expect(result.isError).toBe(false);
       expect(getTextContent(result)).toContain('Successfully sent message');
-      expect(mockExecuteJxa).toHaveBeenCalled();
+      const [script, , app, args] = mockExecuteAppleScript.mock.calls[0];
+      expect(script).toContain('to chat id (item 1 of argv)');
+      expect(app).toBe('Messages');
+      expect(args).toEqual(['iMessage;-;+1234', 'Hello!']);
+      expect(mockExecuteJxa).not.toHaveBeenCalled();
     });
 
     it('sends message to phone/email via AppleScript', async () => {
@@ -1869,40 +1875,23 @@ describe('Messages Handlers', () => {
       expect(mockExecuteAppleScript).toHaveBeenCalled();
     });
 
-    it('sanitizes backslashes and quotes in to/text fields via AppleScript', async () => {
+    it('passes recipient and text to AppleScript unescaped, outside the script source', async () => {
       const mockExecuteAppleScript = jest.requireMock('../utils/jxaExecutor.js')
         .executeAppleScript as jest.Mock;
       mockExecuteAppleScript.mockResolvedValue('');
-
-      await handleCreateMessage({
-        action: 'create',
-        to: '+15551234567',
-        text: 'He said \\"hello\\" and used a backslash\\',
-      });
-
-      const script = mockExecuteAppleScript.mock.calls[0][0];
-      // sanitizeForJxa escapes backslashes before quotes
-      expect(script).toContain('\\\\');
-      expect(script).toContain('\\"');
-      // Should NOT contain unescaped raw quotes
-      expect(script).not.toMatch(/send "[^"]*[^\\]"[^"]*" to targetBuddy/);
-    });
-
-    it('sanitizes special chars in to field via AppleScript', async () => {
-      const mockExecuteAppleScript = jest.requireMock('../utils/jxaExecutor.js')
-        .executeAppleScript as jest.Mock;
-      mockExecuteAppleScript.mockResolvedValue('');
+      const text = 'He said "hello", O\'Brien\'s $var and a backslash\\';
 
       await handleCreateMessage({
         action: 'create',
         to: 'user@example.com',
-        text: "O'Brien's message with $var",
+        text,
       });
 
-      const script = mockExecuteAppleScript.mock.calls[0][0];
-      // sanitizeForJxa handles single quotes, dollar signs
-      expect(script).toContain("\\'");
-      expect(script).toContain('\\$');
+      const [script, , , args] = mockExecuteAppleScript.mock.calls[0];
+      expect(args).toEqual(['user@example.com', text]);
+      expect(script).not.toContain('hello');
+      expect(script).not.toContain('user@example.com');
+      expect(script).toContain('participant (item 1 of argv)');
     });
 
     it('errors when neither to nor chatId provided', async () => {

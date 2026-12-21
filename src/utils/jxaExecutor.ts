@@ -104,17 +104,19 @@ export function detectPermissionError(
  * @param script - The AppleScript string to execute
  * @param timeoutMs - Execution timeout in milliseconds (default 10000)
  * @param app - The target app name for error detection
+ * @param args - Values passed to the script's `on run argv` handler, unescaped
  * @returns Raw stdout string
  */
 export function executeAppleScript(
   script: string,
   timeoutMs = 10000,
   app = 'Unknown',
+  args: string[] = [],
 ): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = execFile(
       '/usr/bin/osascript',
-      ['-e', script],
+      ['-e', script, ...args],
       { timeout: timeoutMs, maxBuffer: 10 * 1024 * 1024 },
       (error, stdout, stderr) => {
         if (error) {
